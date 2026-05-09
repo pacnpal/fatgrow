@@ -1,0 +1,126 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v1.0.0)'
+        required: true
+
+permissions:
+  contents: write   # needed to create the release
+
+jobs:
+  test:
+    name: pre-release tests on ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        runner: [ macos-14, macos-13 ]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - run: make test
+
+  build-universal:
+    name: build universal binary
+    needs: test
+    runs-on: macos-14
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tarball: ${{ steps.version.outputs.tarball }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          VERSION="${TAG#v}"
+          echo "version=$VERSION"  >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG"          >> "$GITHUB_OUTPUT"
+          echo "tarball=fatgrow-${VERSION}-macos-universal.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Build universal binary + tarball
+        run: |
+          make dist VERSION=${{ steps.version.outputs.version }}
+          ls -la dist/
+
+      - name: Show artifact details
+        run: |
+          cd dist
+          file fatgrow-*-macos-universal/fatgrow
+          lipo -info fatgrow-*-macos-universal/fatgrow
+          shasum -a 256 *.tar.gz
+
+      - name: Upload tarball as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fatgrow-universal-${{ steps.version.outputs.version }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: create GitHub release
+    needs: build-universal
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: fatgrow-universal-${{ needs.build-universal.outputs.version }}
+          path: dist
+
+      - name: Resolve tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Extract changelog section
+        id: changelog
+        run: |
+          VERSION="${{ needs.build-universal.outputs.version }}"
+          # Pull the section between this version's heading and the next.
+          awk -v v="^## \\[$VERSION\\]" '
+            $0 ~ v {found=1; next}
+            found && /^## \[/ {exit}
+            found {print}
+          ' CHANGELOG.md > release-body.md
+          echo "" >> release-body.md
+          echo "---" >> release-body.md
+          echo "" >> release-body.md
+          echo "## Verifying the download" >> release-body.md
+          echo "" >> release-body.md
+          echo '```sh' >> release-body.md
+          echo "shasum -a 256 -c ${{ needs.build-universal.outputs.tarball }}.sha256" >> release-body.md
+          echo "xattr -d com.apple.quarantine ./fatgrow   # if downloaded via browser" >> release-body.md
+          echo '```' >> release-body.md
+          cat release-body.md
+
+      - name: Create release + attach assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          gh release create "$TAG" \
+            --title "fatgrow $TAG" \
+            --notes-file release-body.md \
+            dist/*.tar.gz dist/*.sha256

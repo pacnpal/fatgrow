@@ -1,0 +1,6 @@
+fatgrow
+src/*.o
+tests/*.img
+tests/*.dmg
+*.dSYM/
+.DS_Store

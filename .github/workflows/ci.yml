@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: build + e2e on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS-14 is the current arm64 runner; macOS-13 is x86_64.
+        # Both ship newfs_msdos, hdiutil, diskutil, fsck_msdos.
+        runner: [ macos-14, macos-13 ]
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compiler info
+        run: |
+          uname -a
+          clang --version
+          sw_vers
+
+      - name: Build
+        run: make
+
+      - name: Verify -Wall -Wextra -Wpedantic produced no warnings
+        run: |
+          # Re-compile with -Werror to enforce zero warnings.
+          make clean
+          CFLAGS='-O2 -g -std=c11 -Wall -Wextra -Wpedantic -Wshadow \
+                  -Wstrict-prototypes -Wmissing-prototypes -Werror \
+                  -D_DARWIN_C_SOURCE' make
+
+      - name: Smoke test (--info on FAT16 + FAT32 images)
+        run: make smoke
+
+      - name: Phase 2 e2e — bare-FAT32 grow
+        run: make test-fs-grow
+
+      - name: Phase 3 e2e — combined slot + FS grow
+        run: make test-wholedisk-grow
+
+      - name: Safety gates
+        run: make test-safety
+
+      - name: Final aggregated test
+        run: |
+          # Already covered by individual targets above, but a single
+          # `make test` target is the canonical entry point for users.
+          make clean
+          make
+          make test
+
+      - name: Show binary size + symbol summary
+        run: |
+          ls -la fatgrow
+          file fatgrow
+          nm fatgrow | head -40 || true
