@@ -13,9 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS-14 is the current arm64 runner; macOS-13 is x86_64.
+        # Use currently available GitHub-hosted macOS images.
         # Both ship newfs_msdos, hdiutil, diskutil, fsck_msdos.
-        runner: [ macos-14, macos-13 ]
+        runner: [ macos-14, macos-15 ]
     runs-on: ${{ matrix.runner }}
 
     steps:
